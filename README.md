@@ -11,8 +11,10 @@ Recomended way to install poetry:
 1) sudo apt install pipx
 2) pipx install poetry
 3) nano ~/.config/pypoetry/config.toml  # if you would like to use with conda
+```
 [virtualenvs]
 create = false
+```
 
 ### Run project
 1) You can edit credentials in docker-compose.yml and run it
