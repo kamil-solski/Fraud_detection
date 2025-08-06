@@ -23,5 +23,5 @@ conda create -n Fraud_detection python=3.10
 conda activate Fraud_detection
 poetry install --no-root
 ```
-2) go through create_data.ipynb to create database which will be used for training
-3) go through train.ipynb to train models and register the best
+3) go through create_data.ipynb to create database which will be used for training
+4) go through train.ipynb to train models and register the best
