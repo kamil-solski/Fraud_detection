@@ -1,0 +1,138 @@
+# ════════════════════════════════════════════════════════════════
+# EXPERIMENTATION CONFIGURATION ONLY
+# This file is for manual experimentation and dataset creation.
+# Production Airflow pipelines use airflow/config/dag_config.yaml
+# ════════════════════════════════════════════════════════════════
+
+###################################
+### PREPROCESSING CONFIGURATION ###
+###################################
+
+# Dataset Creation Configuration (for create-dataset command)
+# Used when creating versioned datasets with LakeFS
+dataset_creation:
+  # Time range for dataset (Data Scientist specifies manually)
+  time_range:
+    start_date: "2019-01-01"  # Inclusive
+    end_date: "2019-12-31"    # Inclusive
+  
+  # Split ratios (must sum to 1.0)
+  split_ratios:
+    train: 0.7
+    val: 0.15
+    test: 0.15
+  
+  # Random seed for reproducibility
+  random_seed: 42
+  
+  # Stratification column (maintain class balance)
+  stratify_column: "is_fraud"
+  
+  # Optional comment for dataset metadata
+  comment: "Testing dataset creation"
+
+  # Optional: override Feast offline parquet path (default: feast_repo/data/offline_store/transaction_features.parquet)
+  # feast_parquet_path: null
+
+##############################
+### TRAINING CONFIGURATION ###
+##############################
+
+# Dataset path for loading (points to LakeFS dataset)
+# Set this to a specific dataset_id or use DATASET_ID environment variable
+# If null, training will use all data from Feast (legacy behavior)
+dataset_path: dataset_20260603_234717_7a879005
+
+# Feature Selection WARNING!!! make sure you do not select feature that doesn't exist in the dataset
+features:
+  selected:
+    - amt_log
+    - merchant_enc
+    - job_enc
+    - distance
+    - hour
+    - dayofweek
+    - month
+    - is_weekend
+    - age
+    - gender_enc
+
+# Data Splitting (DEPRECATED - use dataset_creation instead)
+# This section is kept for backward compatibility only
+# New workflow: Create datasets with LakeFS versioning
+# data_split:
+#   test_size: 0.2
+#   val_size: 0.2  # Of remaining after test split
+#   random_state: 42
+#   stratify: true
+
+# MLflow Configuration
+mlflow:
+  experiment_name: "Fraud_detection_experimentation"
+  tracking_uri: null  # Uses default (local mlruns/)
+  artifact_location: null  # Uses default
+
+# Model Hyperparameter Grids
+models:
+  xgboost:
+    name: "XGBoost with GridSearch"
+    base_params:
+      use_label_encoder: false
+      eval_metric: "logloss"
+      scale_pos_weight: 5  # Address class imbalance
+    param_grid:
+      n_estimators: [50, 100]
+      max_depth: [3, 6]
+    cv: 3
+
+  random_forest:
+    name: "Random Forest with GridSearch"
+    base_params:
+      class_weight: "balanced"
+      random_state: 42
+    param_grid:
+      n_estimators: [50, 100]
+      max_depth: [3, 6]
+    cv: 3
+
+  decision_tree:
+    name: "Decision Tree with GridSearch"
+    base_params:
+      class_weight: "balanced"
+      random_state: 42
+    param_grid:
+      max_depth: [3, 5, 7]
+      min_samples_split: [2, 5]
+    cv: 3
+
+  adaboost:
+    name: "AdaBoost with GridSearch"
+    base_params:
+      random_state: 42
+    param_grid:
+      n_estimators: [50, 100]
+      learning_rate: [0.5, 1.0]
+    cv: 3
+
+  logistic_regression:
+    name: "Logistic Regression with GridSearch"
+    base_params:
+      class_weight: "balanced"
+      random_state: 42
+    param_grid:
+      C: [0.1, 1.0, 10.0]
+      solver: ["liblinear", "lbfgs"]
+    cv: 3
+
+# Model Registry
+model_registry:
+  registered_model_name: "best_fraud_detection_model"
+  model_alias: "champion"
+  register_best_model: true
+
+# Evaluation
+evaluation:
+  primary_metric: "roc_auc"
+  generate_plots: true
+  save_plots: true
+

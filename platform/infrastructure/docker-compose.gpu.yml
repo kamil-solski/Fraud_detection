@@ -1,0 +1,52 @@
+# GPU override — use alongside the base compose file to enable NVIDIA GPU support.
+#
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.gpu.yml up
+#
+# Requires:
+#   - NVIDIA GPU with drivers installed
+#   - nvidia-container-toolkit installed on the host
+#
+# IMPORTANT: Service images (training, inference, jupyter) all inherit FROM fraud-detection-base.
+# The base image must be built with CUDA before bringing up GPU services:
+#   docker build --build-arg USE_CUDA=true -t fraud-detection-base:latest \
+#     -f platform/docker/Dockerfile.base .
+# The USE_CUDA args below are kept for reference but only take effect if
+# a service's Dockerfile uses them directly (e.g. a future standalone GPU image).
+
+services:
+  jupyter:
+    build:
+      args:
+        USE_CUDA: "true"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  training:
+    build:
+      args:
+        USE_CUDA: "true"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  inference:
+    build:
+      args:
+        USE_CUDA: "true"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

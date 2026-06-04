@@ -1,0 +1,41 @@
+# ── Builder stage: compile native extensions ──────────────────────────────────
+FROM fraud-detection-base:latest AS builder
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+ && rm -rf /var/lib/apt/lists/*
+
+# Groups: feast (FeatureStore), ml (sklearn/xgboost/mlflow), viz (ROC/metric plots in cli.py).
+# --no-install-package nvidia-nccl-cu12: CPU-only deploy; nccl is only for multi-GPU training.
+RUN uv sync --group feast --group ml --group viz --no-install-project --frozen \
+    --no-install-package nvidia-nccl-cu12
+
+COPY . .
+RUN uv pip install -e . --no-deps
+
+
+# ── Runtime stage: no build tools, no uv ──────────────────────────────────────
+FROM python:3.10-slim AS runtime
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app \
+    DOCKER_CONTAINER=true \
+    SERVICE_NAME=training \
+    VIRTUAL_ENV=/app/.venv \
+    PATH="/app/.venv/bin:$PATH"
+
+WORKDIR /app
+
+# libgomp1: OpenMP runtime required by scikit-learn and xgboost.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 \
+ && rm -rf /var/lib/apt/lists/*
+
+# Copy compiled venv + source; build-essential and uv are left behind.
+COPY --from=builder /app /app
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
+  CMD python -c "import sys; sys.exit(0)"
+
+CMD ["python", "-m", "src.cli"]

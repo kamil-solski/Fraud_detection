@@ -1,0 +1,180 @@
+# Centralized DAG Configuration for Fraud Detection Pipeline
+# This file defines schedules, parameters, and settings shared across all DAGs
+
+# Timezone Configuration
+# Note: Airflow schedules are always in UTC, but you can adjust times for your local timezone
+# Warsaw (Poland) is UTC+1 (winter) or UTC+2 (summer, DST)
+# Example: If you want 8 AM Warsaw time:
+#   - Winter (UTC+1): 7 AM UTC = 8 AM Warsaw
+#   - Summer (UTC+2): 6 AM UTC = 8 AM Warsaw
+timezone:
+  airflow: "UTC"  # Airflow always runs in UTC internally
+  local: "Europe/Warsaw"  # Your local timezone for reference
+  notes: "Schedules below are in UTC. Adjust for Warsaw time (UTC+1 or UTC+2 during DST)"
+
+# Pipeline Schedules (cron format, in UTC)
+schedules:
+  # Feature Engineering Pipeline
+  # Default: Daily at 2 AM UTC = 3 AM Warsaw (winter) or 4 AM Warsaw (summer)
+  feature_engineering: "0 2 * * *"  # Adjust as needed
+  
+  # Model Training Pipeline  
+  # Default: Weekly on Sunday at 3 AM UTC = 4 AM Warsaw (winter) or 5 AM Warsaw (summer)
+  model_training: "0 3 * * 0"  # 0 = Sunday
+  
+  # Feature Monitoring Pipeline
+  # Default: Daily at 4 AM UTC = 5 AM Warsaw (winter) or 6 AM Warsaw (summer)
+  feature_monitoring: "0 4 * * *"
+
+# Start Date for DAGs
+# NOTE: start_date should be HARDCODED in each DAG file, not configured here!
+# Reason: It's a historical marker that shouldn't change once set.
+# This section is kept for documentation but NOT used by dag_loader.
+# Each DAG file should have: start_date=datetime(2025, 11, 1)
+
+# Common Data Sampling Configuration
+# This setting applies to all pipelines for consistency
+data_sampling:
+  sample_size: 50000  # Number of most recent transactions to process (0 = all data)
+  # Note: Set to 0 to process all available data
+  # Recommended: 50000+ to ensure enough fraud cases (~0.5% fraud rate = ~250 fraud cases in 50k)
+  # For testing: Use 10000 minimum
+  # For production: Use 0 (all data) or 100000+
+
+# Monitoring Configuration
+monitoring:
+  drift_threshold: 0.1  # Threshold for drift detection (0.0-1.0)
+  enable_whylabs: false  # Set to true when WhyLabs credentials are configured
+  # Note: sample_size is inherited from data_sampling section above
+
+# Feature Engineering Configuration
+feature_engineering:
+  fit_encoders: true
+  save_offline: true
+  save_online: false  # Set to true when ready for real-time inference
+  
+# Model Training Configuration (PRODUCTION)
+# NOTE: Production uses simpler/faster hyperparameters than experimentation
+training:
+  enable_gpu: false  # Set to true if GPU is available
+  retries: 1
+  retry_delay_minutes: 10
+  
+  # Dataset Configuration (PRODUCTION)
+  # For now: uses all data from Feast (no time filtering)
+  # Future: moving window logic with LakeFS versioning
+  dataset:
+    use_lakefs: false  # Set to true when moving window is implemented
+    lakefs_commit: null  # Optional: pin to specific commit for reproducibility
+    
+    # Split ratios for production training
+    split_ratios:
+      train: 0.6
+      val: 0.2
+      test: 0.2
+    random_seed: 42
+  
+  # MLflow Configuration (PRODUCTION)
+  mlflow:
+    experiment_name: "Fraud_detection_production"
+    tracking_uri: null  # Uses default from environment
+    artifact_location: null
+  
+  # Model Registry (PRODUCTION)
+  model_registry:
+    registered_model_name: "best_fraud_detection_model"
+    register_best_model: true
+  
+  # Production Model Hyperparameters
+  # NOTE: More conservative than experimentation to ensure stability
+  models:
+    xgboost:
+      name: "XGBoost Production"
+      base_params:
+        use_label_encoder: false
+        eval_metric: "logloss"
+        scale_pos_weight: 5
+      param_grid:
+        n_estimators: [100]  # Fixed for production (no grid search)
+        max_depth: [5]
+      cv: 3
+    
+    random_forest:
+      name: "Random Forest Production"
+      base_params:
+        class_weight: "balanced"
+        random_state: 42
+      param_grid:
+        n_estimators: [100]
+        max_depth: [5]
+      cv: 3
+    
+    logistic_regression:
+      name: "Logistic Regression Production"
+      base_params:
+        class_weight: "balanced"
+        random_state: 42
+        max_iter: 1000
+      param_grid:
+        C: [1.0]  # Fixed for production
+        solver: ["lbfgs"]
+      cv: 3
+  
+  # Feature Selection (PRODUCTION)
+  features:
+    selected:
+      - amt_log
+      - merchant_enc
+      - job_enc
+      - distance
+      - hour
+      - dayofweek
+      - month
+      - is_weekend
+      - age
+      - gender_enc
+  
+  # Evaluation (PRODUCTION)
+  evaluation:
+    primary_metric: "roc_auc"
+    generate_plots: true
+    save_plots: true
+
+  
+# WhyLabs Credentials (set as Airflow Variables or environment variables)
+# Don't hardcode credentials here - use Airflow UI to set Variables:
+#   Admin → Variables → Create:
+#     - whylabs_org_id
+#     - whylabs_api_key  
+#     - whylabs_dataset_id
+whylabs:
+  org_id_var: "whylabs_org_id"
+  api_key_var: "whylabs_api_key"
+  dataset_id_var: "whylabs_dataset_id"
+
+# Notification Settings
+notifications:
+  email_on_failure: true
+  email_on_retry: false
+  owner: "mle_team"
+
+# Docker Configuration
+docker:
+  network: "infrastructure_feast-network"
+  auto_remove: true
+  mount_tmp_dir: false
+
+# Paths - Absolute paths for Docker mounts
+# IMPORTANT: Set the PROJECT_ROOT environment variable (e.g. export PROJECT_ROOT=$(pwd))
+# or update project_root below to your actual project path.
+# The PROJECT_ROOT env var always takes precedence over this value.
+paths:
+  project_root: "/path/to/your/Fraud_detection"
+  # These are relative to project_root:
+  feast_repo: "feast_repo"
+  experiments: "experiments"
+  scripts: "scripts"
+  # Airflow mount points (inside Airflow container):
+  airflow_feast_repo: "/opt/airflow/feast_repo"
+  airflow_experiments: "/opt/airflow/experiments"
+

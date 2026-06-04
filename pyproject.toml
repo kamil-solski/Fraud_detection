@@ -1,27 +1,90 @@
 [project]
 name = "fraud-detection"
 version = "0.1.0"
-description = "Tutorial repo for learning mlflow in practice"
+description = "MLOps Fraud Detection Pipeline"
 authors = [
-    {name = "Kamil Solski",email = "kamil.solski@onet.pl"}
+    {name = "Kamil Solski", email = "kamil.solski@onet.pl"}
 ]
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.10,<4.0"
+
+# Core — installed in every container.
+# Only truly universal runtime utilities belong here.
 dependencies = [
-    "scikit-learn (>=1.7.1,<2.0.0)",
-    "mlflow (>=3.1.4,<4.0.0)",
-    "psycopg2-binary (>=2.9.10,<3.0.0)",
-    "sqlalchemy (>=2.0.42,<3.0.0)",
-    "ipykernel (>=6.30.1,<7.0.0)",
-    "jupyter (>=1.1.1,<2.0.0)",
-    "matplotlib (>=3.10.5,<4.0.0)",
-    "xgboost (>=3.0.3,<4.0.0)",
-    "seaborn (>=0.13.2,<0.14.0)",
-    "pandas (>=2.3.1,<3.0.0)",
-    "numpy (==2.2.6)"
+    "pandas>=2.3.1,<3.0.0",
+    "numpy>=1.24.0,<2.0.0",
+    "requests>=2.31.0,<3.0.0",
+    "python-dotenv>=1.0.0,<2.0.0",
+    "pyyaml>=6.0.0,<7.0.0",
 ]
 
+[project.scripts]
+train           = "src.cli:main"
+preprocess      = "src.data.run_feature_pipeline:main"
+monitor         = "src.data.run_monitoring:main"
+create-baseline = "src.monitoring.create_baseline:main"
+create-dataset  = "src.data.dataset_creator:main"
 
+
+# ── Build system ───────────────────────────────────────────────────────────────
 [build-system]
-requires = ["poetry-core>=2.0.0,<3.0.0"]
-build-backend = "poetry.core.masonry.api"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src", "inference_api", "feast_repo"]
+
+
+# ── Dependency groups (PEP 735) ────────────────────────────────────────────────
+# uv install commands per container:
+#   preprocess : uv sync --group feast --group ml --group monitoring
+#   training   : uv sync --group feast --group ml --group viz
+#   inference  : uv sync --group feast --group ml
+#   mlflow     : uv sync --group ml --group viz
+#   jupyter    : uv sync --group feast --group ml --group monitoring --group viz --group jupyter
+#   CI / test  : uv sync --all-groups
+
+# ── Feature Store ──────────────────────────────────────────────────────────────
+# Containers: preprocess, training, inference, jupyter
+[dependency-groups]
+feast = [
+    "feast[postgres,redis]==0.39.0",
+    "sqlalchemy>=2.0.42,<3.0.0",
+    "psycopg2-binary>=2.9.10,<3.0.0",
+]
+
+# ── ML Core ────────────────────────────────────────────────────────────────────
+# Containers: preprocess (dataset_splitter uses sklearn), training, inference, mlflow, jupyter
+ml = [
+    "scikit-learn>=1.7.1,<2.0.0",
+    "xgboost>=3.0.3,<4.0.0",
+    "mlflow>=3.1.4,<4.0.0",
+]
+
+# ── Monitoring / Drift Detection ───────────────────────────────────────────────
+# Containers: preprocess (monitoring entrypoint mode), jupyter
+monitoring = [
+    # whylabs extra was removed in newer whylogs releases; plain install is sufficient
+    "whylogs>=1.6.4,<2.0.0",
+]
+
+# ── Visualisation ──────────────────────────────────────────────────────────────
+# Containers: training (ROC/metric plots), mlflow tracking server, jupyter
+viz = [
+    "matplotlib>=3.10.5,<4.0.0",
+    "seaborn>=0.13.2,<0.14.0",
+]
+
+# ── Jupyter Notebook Server ────────────────────────────────────────────────────
+# Containers: jupyter only
+jupyter = [
+    "jupyter>=1.1.1,<2.0.0",
+    "ipykernel>=6.30.1,<7.0.0",
+]
+
+# ── Testing / CI ───────────────────────────────────────────────────────────────
+# Never installed inside production containers
+test = [
+    "pytest>=8.4.2,<9.0.0",
+    "testcontainers>=4.13.2,<5.0.0",
+]

@@ -1,0 +1,59 @@
+# ── Builder stage: full toolchain to compile native extensions ────────────────
+# Uses python:3.10-slim directly (not fraud-detection-base) so that the Python
+# installation path matches the runtime stage exactly, enabling a clean COPY.
+FROM python:3.10-slim AS builder
+
+ENV VIRTUAL_ENV=/app/.venv \
+    PATH="/app/.venv/bin:$PATH"
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+WORKDIR /app
+
+# Install deps before copying source so this layer is cached on code-only changes.
+COPY pyproject.toml uv.lock ./
+# --no-install-package nvidia-nccl-cu12: CPU-only deploy; nccl is only for multi-GPU training.
+RUN uv sync --group feast --group ml --no-install-project --frozen \
+    --no-install-package nvidia-nccl-cu12
+
+# Install project in editable mode so Path(__file__).parent.parent resolves to /app.
+COPY . .
+RUN uv pip install -e . --no-deps
+
+
+# ── Runtime stage: no build tools, no uv — lean production image ─────────────
+FROM python:3.10-slim AS runtime
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app \
+    DOCKER_CONTAINER=true \
+    SERVICE_NAME=inference \
+    # Point to the venv built in the builder stage.
+    VIRTUAL_ENV=/app/.venv \
+    PATH="/app/.venv/bin:$PATH"
+
+WORKDIR /app
+
+# libgomp1 provides OpenMP runtime required by scikit-learn and xgboost wheels.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 \
+ && rm -rf /var/lib/apt/lists/*
+
+# Copy venv from builder — build-essential and uv are left behind (~200 MB smaller).
+COPY --from=builder /app/.venv /app/.venv
+
+# Source code needed because inference.py uses Path(__file__).parent.parent for paths.
+# The editable install inside the venv points to /app, so this must exist at runtime.
+COPY . .
+
+EXPOSE 8000
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+  CMD python -c "import sys; sys.exit(0)"
+
+CMD ["python", "-m", "inference_api.app"]

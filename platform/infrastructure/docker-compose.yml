@@ -1,0 +1,383 @@
+# Shared environment configuration using YAML anchors - after ":-" are just default values. .env file if exists will overrides these values.
+x-postgres-env: &postgres-env
+  POSTGRES_DB: ${POSTGRES_DB:-frauddb}
+  POSTGRES_USER: ${POSTGRES_USER:-frauduser}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-fraudpass}
+
+x-airflow-postgres-env: &airflow-postgres-env
+  POSTGRES_USER: ${AIRFLOW_POSTGRES_USER:-airflow}
+  POSTGRES_PASSWORD: ${AIRFLOW_POSTGRES_PASSWORD:-airflow}
+  POSTGRES_DB: ${AIRFLOW_POSTGRES_DB:-airflow}
+
+x-airflow-common-env: &airflow-common-env
+  AIRFLOW__CORE__EXECUTOR: ${AIRFLOW__CORE__EXECUTOR:-LocalExecutor}
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: ${AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION:-True}
+  AIRFLOW__CORE__LOAD_EXAMPLES: ${AIRFLOW__CORE__LOAD_EXAMPLES:-False}
+  PYTHONPATH: /opt/airflow/fraud_detection
+  # Passed through from the shell (set automatically by `make`, or export PROJECT_ROOT=$(pwd) manually).
+  # dag_loader.py uses this to build correct DockerOperator bind-mount source paths.
+  PROJECT_ROOT: ${PROJECT_ROOT}
+  # Installs providers once at startup (avoids baking a custom Airflow image).
+  # Remove this when you create a custom Airflow Dockerfile.
+  _PIP_ADDITIONAL_REQUIREMENTS: "apache-airflow-providers-docker"
+  # SMTP Configuration for Email Notifications
+  AIRFLOW__SMTP__SMTP_HOST: ${AIRFLOW__SMTP__SMTP_HOST:-smtp.gmail.com}
+  AIRFLOW__SMTP__SMTP_PORT: ${AIRFLOW__SMTP__SMTP_PORT:-587}
+  AIRFLOW__SMTP__SMTP_USER: ${AIRFLOW__SMTP__SMTP_USER:-${AIRFLOW_ADMIN_EMAIL}}
+  AIRFLOW__SMTP__SMTP_PASSWORD: ${AIRFLOW__SMTP__SMTP_PASSWORD}
+  AIRFLOW__SMTP__SMTP_MAIL_FROM: ${AIRFLOW__SMTP__SMTP_MAIL_FROM:-${AIRFLOW_ADMIN_EMAIL}}
+  AIRFLOW__SMTP__SMTP_STARTTLS: ${AIRFLOW__SMTP__SMTP_STARTTLS:-True}
+  AIRFLOW__SMTP__SMTP_SSL: ${AIRFLOW__SMTP__SMTP_SSL:-False}
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: fraud-postgres
+    environment:
+      <<: *postgres-env
+    ports:
+      - "${POSTGRES_PORT:-5434}:5432"
+    volumes:
+      - fraud_detection_postgres_data:/var/lib/postgresql/data
+    networks:
+      - feast-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U frauduser -d frauddb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: fraud-redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - fraud_detection_redis_features:/data
+    networks:
+      - feast-network
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  feast-server:
+    image: feastdev/feature-server:0.46.0
+    container_name: fraud-feast-server
+    ports:
+      - "${FEAST_PORT:-6566}:6566"
+    volumes:
+      - ../../feast_repo:/feast_repo  # WARNING: Symbolic links doesn't work with docker (path problem) for feast (for some reason). If you want to store parquet files in project dir just add proper path instead of ../../feast_repo
+    working_dir: /feast_repo
+    networks:
+      - feast-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      FEAST_USAGE: ${FEAST_USAGE:-False}
+    command: ["feast", "serve", "--host", "0.0.0.0", "--port", "6566"]
+
+  postgres-airflow:
+    image: postgres:17
+    container_name: fraud-airflow-postgres
+    environment:
+      <<: *airflow-postgres-env
+    volumes:
+      - fraud_detection_airflow_db:/var/lib/postgresql/data
+    networks:
+      - feast-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  airflow-webserver:
+    image: apache/airflow:2.7.3-python3.10
+    container_name: fraud-airflow-webserver
+    user: "${AIRFLOW_UID:-50000}:0"  # Run as airflow:root
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres-airflow/airflow
+      AIRFLOW__WEBSERVER__EXPOSE_CONFIG: ${AIRFLOW__WEBSERVER__EXPOSE_CONFIG:-True}
+    volumes:
+      - ../../airflow/dags:/opt/airflow/dags
+      - ../../:/opt/airflow/fraud_detection
+      - ../../feast_repo:/opt/airflow/fraud_detection/feast_repo
+      - ../../experiments:/opt/airflow/experiments  # For MLflow artifacts
+      - /var/run/docker.sock:/var/run/docker.sock:rw  # For DockerOperator (read-write)
+    ports:
+      - "${AIRFLOW_WEBSERVER_PORT:-8080}:8080"
+    networks:
+      - feast-network
+    depends_on:
+      postgres-airflow:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: >
+      bash -c "airflow db init &&
+               airflow users create --username ${AIRFLOW_ADMIN_USERNAME:-admin} --password ${AIRFLOW_ADMIN_PASSWORD:-admin} --firstname ${AIRFLOW_ADMIN_FIRSTNAME:-Admin} --lastname ${AIRFLOW_ADMIN_LASTNAME:-User} --role Admin --email ${AIRFLOW_ADMIN_EMAIL:-admin@example.com} || true &&
+               airflow webserver"
+
+  airflow-scheduler:
+    image: apache/airflow:2.7.3-python3.10
+    container_name: fraud-airflow-scheduler
+    user: "${AIRFLOW_UID:-50000}:0"  # group 0 (root) grants access to /var/run/docker.sock
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres-airflow/airflow
+    volumes:
+      - ../../airflow/dags:/opt/airflow/dags
+      - ../../:/opt/airflow/fraud_detection
+      - ../../feast_repo:/opt/airflow/fraud_detection/feast_repo
+      - ../../experiments:/opt/airflow/experiments  # For MLflow artifacts
+      - /var/run/docker.sock:/var/run/docker.sock:rw  # For DockerOperator (read-write)
+    networks:
+      - feast-network
+    depends_on:
+      postgres-airflow:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: airflow scheduler
+
+  # ========================================
+  # ML Pipeline Services
+  # ========================================
+
+  # Base image (builds and caches CUDA + dependencies)
+  base:
+    build:
+      context: ../..
+      dockerfile: platform/docker/Dockerfile.base
+    image: fraud-detection-base:latest
+    networks:
+      - feast-network
+    profiles: ["ml-pipeline"]
+
+  preprocess:
+    build:
+      context: ../..
+      dockerfile: platform/docker/Dockerfile.preprocess
+    image: fraud-detection-preprocess:latest
+    container_name: fraud-preprocess
+    environment:
+      DOCKER_CONTAINER: "true"
+      <<: *postgres-env
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      LAKEFS_HOST: http://lakefs:8000
+      # LakeFS credentials from .env file
+      LAKEFS_ACCESS_KEY_ID: ${LAKEFS_ACCESS_KEY_ID}
+      LAKEFS_SECRET_ACCESS_KEY: ${LAKEFS_SECRET_ACCESS_KEY}
+    volumes:
+      - ../../feast_repo:/app/feast_repo
+      - ../../Data:/app/Data
+      - ../../experiments:/app/experiments
+      - ../../src:/app/src
+      - ../../scripts:/app/scripts
+      - ../../platform/infrastructure/.env:/app/.env
+    networks:
+      - feast-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      feast-server:
+        condition: service_started
+      lakefs:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    # Run on demand, not automatically
+    profiles: ["ml-pipeline"]
+    entrypoint: ["/app/scripts/entrypoint.sh"]
+    command: ["preprocess", "--help"]
+
+  training:
+    build:
+      context: ../..
+      dockerfile: platform/docker/Dockerfile.train
+    image: fraud-detection-train:latest
+    container_name: fraud-training
+    environment:
+      DOCKER_CONTAINER: "true"
+      MLFLOW_TRACKING_URI: "file:///app/experiments/mlruns"
+      LAKEFS_HOST: http://lakefs:8000
+      # LakeFS credentials from .env file
+      LAKEFS_ACCESS_KEY_ID: ${LAKEFS_ACCESS_KEY_ID}
+      LAKEFS_SECRET_ACCESS_KEY: ${LAKEFS_SECRET_ACCESS_KEY}
+    volumes:
+      - ../../feast_repo:/app/feast_repo
+      - ../../experiments:/app/experiments
+      - ../../src:/app/src
+      - ../../scripts:/app/scripts
+      - ../../platform/infrastructure/.env:/app/.env
+    networks:
+      - feast-network
+    depends_on:
+      feast-server:
+        condition: service_started
+      lakefs:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    # GPU support added via docker-compose.gpu.yml override
+    profiles: ["ml-pipeline"]
+    entrypoint: ["/app/scripts/entrypoint.sh"]
+    command: ["train"]
+
+  inference:
+    build:
+      context: ../..
+      dockerfile: platform/docker/Dockerfile.inference
+    image: fraud-detection-inference:latest
+    container_name: fraud-inference
+    environment:
+      DOCKER_CONTAINER: "true"
+      MLFLOW_TRACKING_URI: "file:///app/experiments/mlruns"
+    ports:
+      - "6000:8000"
+    volumes:
+      - ../../feast_repo:/app/feast_repo
+      - ../../experiments:/app/experiments
+      - ../../scripts:/app/scripts
+      - ../../inference_api:/app/inference_api
+    networks:
+      - feast-network
+    depends_on:
+      redis:
+        condition: service_healthy
+      feast-server:
+        condition: service_started
+    # GPU support added via docker-compose.gpu.yml override
+    entrypoint: ["/app/scripts/entrypoint.sh"]
+    command: ["inference"]
+
+  # MLflow Tracking Server (no GPU needed)
+  mlflow:
+    build:
+      context: ../..
+      dockerfile: platform/docker/Dockerfile.mlflow
+    image: fraud-detection-mlflow:latest
+    container_name: fraud-mlflow
+    environment:
+      DOCKER_CONTAINER: "true"
+      MLFLOW_TRACKING_URI: "file:///app/experiments/mlruns"
+    ports:
+      - "${MLFLOW_PORT:-5000}:5000"
+    volumes:
+      - ../../experiments:/app/experiments
+    working_dir: /app
+    networks:
+      - feast-network
+
+  # Jupyter Notebook for experimentation
+  jupyter:
+    build:
+      context: ../..
+      dockerfile: platform/docker/Dockerfile.jupyter
+    image: fraud-detection-jupyter:latest
+    container_name: fraud-jupyter
+    environment:
+      DOCKER_CONTAINER: "true"
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      <<: *postgres-env
+    ports:
+      - "${JUPYTER_PORT:-8888}:8888"
+    volumes:
+      - ../../notebooks:/app/notebooks
+      - ../../Data:/app/Data
+      - ../../experiments:/app/experiments
+      # Feature Store access (read-only for safety)
+      - ../../feast_repo/data:/app/feast_repo/data:ro
+      # for Feast client configuration
+      - ../../feast_repo/feature_store.yaml:/app/feast_repo/feature_store.yaml:ro
+      - ../../feast_repo/__init__.py:/app/feast_repo/__init__.py:ro
+      - ../../feast_repo/entities.py:/app/feast_repo/entities.py:ro
+      - ../../feast_repo/features.py:/app/feast_repo/features.py:ro
+      - ../../feast_repo/data_sources.py:/app/feast_repo/data_sources.py:ro
+    working_dir: /app/notebooks
+    networks:
+      - feast-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      feast-server:
+        condition: service_started
+    # GPU support added via docker-compose.gpu.yml override
+    # No runtime pip installs — all deps are baked into Dockerfile.jupyter
+
+  # MinIO (S3-compatible storage for LakeFS)
+  minio:
+    image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+    container_name: fraud-minio
+    ports:
+      - "${MINIO_PORT:-9020}:9000"
+      - "${MINIO_CONSOLE_PORT:-9021}:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    volumes:
+      - fraud_detection_minio_data:/data
+    networks:
+      - feast-network
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # LakeFS (Data versioning for dataset splits)
+  lakefs:
+    image: treeverse/lakefs:1.74.4
+    container_name: fraud-lakefs
+    ports:
+      - "${LAKEFS_PORT:-8000}:8000"
+    environment:
+      LAKEFS_AUTH_ENCRYPT_SECRET_KEY: ${LAKEFS_SECRET_KEY:-some-secret-key-change-in-production}
+      LAKEFS_DATABASE_TYPE: local
+      LAKEFS_BLOCKSTORE_TYPE: s3
+      LAKEFS_BLOCKSTORE_S3_ENDPOINT: http://minio:9000  # 9000 because internal port
+      LAKEFS_BLOCKSTORE_S3_CREDENTIALS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-minioadmin}
+      LAKEFS_BLOCKSTORE_S3_CREDENTIALS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      LAKEFS_BLOCKSTORE_S3_FORCE_PATH_STYLE: "true"
+      LAKEFS_BLOCKSTORE_S3_DISCOVER_BUCKET_REGION: "false"
+    volumes:
+      - fraud_detection_lakefs_data:/home/lakefs/lakefs/data
+      - fraud_detection_lakefs_metadata:/home/lakefs/lakefs/metadata
+    networks:
+      - feast-network
+    depends_on:
+      minio:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:8000/_health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  fraud_detection_postgres_data:
+  fraud_detection_redis_features:
+  fraud_detection_airflow_db:
+  fraud_detection_minio_data:
+  fraud_detection_lakefs_data:
+  fraud_detection_lakefs_metadata:
+
+networks:
+  feast-network:
+    driver: bridge

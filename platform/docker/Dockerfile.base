@@ -1,0 +1,43 @@
+# Build with: docker build --build-arg USE_CUDA=true .  (default: false = CPU only)
+ARG USE_CUDA=false
+
+# ── CUDA variant: Ubuntu 22.04 + CUDA runtime + manual Python install ─────────
+FROM nvidia/cuda:12.6.0-runtime-ubuntu22.04 AS base-true
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3.10 python3.10-dev python3-distutils \
+ && rm -rf /var/lib/apt/lists/* \
+ && ln -sf /usr/bin/python3.10 /usr/local/bin/python3 \
+ && ln -sf /usr/bin/python3.10 /usr/local/bin/python
+
+# ── CPU variant: official slim image (~150 MB vs ~400 MB for ubuntu:22.04) ────
+FROM python:3.10-slim AS base-false
+# Python 3.10 already pre-installed at /usr/local/bin/python3.10
+
+# ── Shared section ────────────────────────────────────────────────────────────
+FROM base-${USE_CUDA} AS base
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH=/app \
+    DOCKER_CONTAINER=true \
+    # uv sync creates a venv here; prepending its bin dir makes it the active Python.
+    VIRTUAL_ENV=/app/.venv \
+    PATH="/app/.venv/bin:$PATH"
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    git curl ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+# Copy uv binary from the official image — ~10 MB static binary.
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+# Copy dependency manifests first to maximise layer cache reuse.
+# Changing pyproject.toml/uv.lock invalidates from here; changing source code does NOT.
+COPY pyproject.toml uv.lock ./
+
+# Install only core deps ([project.dependencies]).
+# No [dependency-groups] groups and no project package — service Dockerfiles add those.
+RUN uv sync --no-install-project --frozen

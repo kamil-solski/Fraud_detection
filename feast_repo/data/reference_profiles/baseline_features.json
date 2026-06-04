@@ -1,0 +1,24 @@
+{
+  "description": "Baseline reference profile from first 50000 transactions",
+  "created_at": "2025-11-12T23:21:36.887121",
+  "n_rows": 50000,
+  "n_columns": 16,
+  "columns": [
+    "amt_log",
+    "unix_time",
+    "distance",
+    "hour",
+    "dayofweek",
+    "month",
+    "is_weekend",
+    "lat",
+    "long",
+    "merch_lat",
+    "merch_long",
+    "merchant_enc",
+    "job_enc",
+    "gender_enc",
+    "age",
+    "created_timestamp"
+  ]
+}

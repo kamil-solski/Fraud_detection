@@ -1,0 +1,5 @@
+# Airflow providers and dependencies
+apache-airflow-providers-docker>=3.7.0
+docker>=6.1.0
+pyyaml>=6.0
+apache-airflow-providers-slack>=8.0.0

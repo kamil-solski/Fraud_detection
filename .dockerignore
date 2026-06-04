@@ -1,0 +1,40 @@
+# ── Version control ──────────────────────────────────────────────────────────
+.git/
+.gitignore
+
+# ── Large data / runtime-mounted volumes ─────────────────────────────────────
+# These are all mounted at runtime via docker-compose volumes; never bake them in.
+Data/
+experiments/
+feast_repo/data/
+
+# ── Development notebooks (mounted as volumes in jupyter service) ─────────────
+notebooks/
+
+# ── Test suite (never runs inside service containers) ────────────────────────
+tests/
+
+# ── Python bytecode ───────────────────────────────────────────────────────────
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.pyd
+
+# ── Build / packaging artifacts ───────────────────────────────────────────────
+**/*.egg-info/
+.eggs/
+dist/
+build/
+
+# ── Local virtual environments ────────────────────────────────────────────────
+.venv/
+venv/
+env/
+
+# ── IDE / tooling ─────────────────────────────────────────────────────────────
+.specstory/
+.cursor/
+.cursorindexingignore
+
+# ── Logs ─────────────────────────────────────────────────────────────────────
+**/*.log
